@@ -857,6 +857,43 @@ function initializeLiveBroadcasting() {
 }
 
 /**
+ * After a reload, pick up the live broadcast of the restored match again.
+ * Runs once the user is signed in and the match is restored from the cloud
+ * (at page load the user isn't known yet). Only resumes a live match with the
+ * same teams, so a broadcast left running from an older match isn't reused.
+ */
+async function resumeLiveBroadcast() {
+  if (!window.currentUser || isLiveBroadcasting) return;
+
+  try {
+    const { data, error } = await _supabase
+      .from('live_matches')
+      .select('id, team_name, opponent')
+      .eq('coach_user_id', window.currentUser.id)
+      .eq('is_live', true)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) return;
+
+    const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    if (!same(data.team_name, window.teamName) || !same(data.opponent, window.opponent)) {
+      console.log('📺 Live match found for other teams - not resuming it');
+      return;
+    }
+
+    currentLiveMatchId = data.id;
+    isLiveBroadcasting = true;
+    showLiveStatus(true);
+    startTimerSync();
+    console.log('📺 Resumed live broadcast:', currentLiveMatchId);
+  } catch (error) {
+    console.error('Could not resume live broadcast:', error);
+  }
+}
+
+/**
  * Check if user has an active live match (in case of page reload)
  */
 async function checkForActiveLiveMatch() {
@@ -888,7 +925,8 @@ async function checkForActiveLiveMatch() {
 // ============================================================
 
 window.addEventListener('beforeunload', () => {
-  if (isLiveBroadcasting) {
+  // Not when reloading for an update: the broadcast resumes after the reload
+  if (isLiveBroadcasting && !window.appUpdating) {
     // Send end signal (best effort)
     navigator.sendBeacon(
       `${SUPABASE_URL}/rest/v1/rpc/end_live_match`,
@@ -915,6 +953,7 @@ window.startLiveMatch = startLiveMatch;
 window.stopLiveMatch = stopLiveMatch;
 window.broadcastEvent = broadcastEvent;
 window.deleteLiveEvent = deleteLiveEvent;
+window.resumeLiveBroadcast = resumeLiveBroadcast;
 window.copyLiveUrl = copyLiveUrl;
 window.shareLiveUrl = shareLiveUrl;
 
