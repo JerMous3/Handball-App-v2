@@ -2163,7 +2163,7 @@
 </div>
 
 <!-- MOBILE BOTTOM TAB BAR -->
-<div class="mobile-tab-bar" id="mobileTabBar">
+<div class="mobile-tab-bar" id="mobileTabBar" data-update-banner-above>
   <button class="mobile-tab active" id="tabPlayers" onclick="switchMobileTab('players')">
     <span class="tab-icon">👕</span>Players
   </button>
@@ -2739,6 +2739,8 @@ async function onSignedIn(user, { isExplicitLogin = false } = {}) {
   const matchRestored = await loadMatchFromCloud();
   
   if (matchRestored) {
+    // After a reload, keep broadcasting this match if it was live
+    if (typeof resumeLiveBroadcast === 'function') resumeLiveBroadcast();
     return; // Match was restored, don't show setup screen
   }
   
@@ -4841,12 +4843,33 @@ window.updateSaveReminder = function() {
 })();
 
 // Warn before closing / reloading the tab with an unsaved match.
+// Not when updating: the match was just saved to the cloud and is restored.
 window.addEventListener('beforeunload', function(e) {
+  if (window.appUpdating) return;
   if (window.hasUnsavedMatch()) {
     e.preventDefault();
     e.returnValue = '';
   }
 });
+
+// Called by update-check.js before it reloads for a new version. The match
+// is saved to the cloud first; after the reload it is restored and keeps going,
+// including a running timer and the live broadcast.
+window.beforeAppUpdate = async function() {
+  const timeoutRunning = !!window.activeTimeout;
+  if (window.timerRunning || timeoutRunning) {
+    const ok = confirm(
+      (timeoutRunning ? 'A time-out is running. Its countdown stops when you update.\n\n'
+                      : 'The match timer is running.\n\n') +
+      'Update now? The match is saved first and continues right after the update.'
+    );
+    if (!ok) return false;
+  }
+  if (window.currentUser && typeof window.saveMatchToCloud === 'function') {
+    await window.saveMatchToCloud();
+  }
+  return true;
+};
 
 // EXPORT TO EXCEL
 function exportToExcel() {
@@ -4976,6 +4999,8 @@ function saveMatchToHistory(matchData) {
 <script src="live-broadcast-module.js"></script>
 <!-- Cross-Device Session Sync Module -->
 <script src="sync-clean.js"></script>
+<!-- "New version available" banner -->
+<script src="update-check.js"></script>
 
 </body>
 </html>
