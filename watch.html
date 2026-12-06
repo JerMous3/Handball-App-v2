@@ -96,7 +96,8 @@
   .timer { font-family: 'Bebas Neue', cursive; font-size: 56px; color: var(--accent); letter-spacing: 3px;
     text-shadow: 0 0 30px rgba(232, 255, 0, 0.3); line-height: 1; }
   .half-label { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; color: var(--muted); margin-top: 8px; }
-  .half-label.time-out { color: var(--accent2); font-weight: 700; animation: timeoutPulse 1.5s infinite; }
+  .half-label.time-out { color: var(--accent2); font-weight: 700; animation: timeoutPulse 1.5s infinite;
+    max-width: 90vw; margin-left: auto; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @keyframes timeoutPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
   
   .score-display { display: flex; align-items: center; justify-content: center; gap: 48px; margin-bottom: 32px; }
@@ -529,8 +530,8 @@ function renderMatchInfo() {
   updateHalfLabel();
 }
 
-// Shows "Time-out" while the latest time-out event has not been followed by
-// a "time-out over" event, otherwise the current half.
+// Shows "Time-out — <team>" while the latest time-out event has not been
+// followed by a "time-out over" event, otherwise the current half.
 function updateHalfLabel() {
   const label = document.getElementById('halfLabel');
   if (!label || !matchData) return;
@@ -539,7 +540,9 @@ function updateHalfLabel() {
   const inTimeout = !isReplayMode && lastTimeoutEvent && lastTimeoutEvent.event_type === 'timeout';
 
   label.classList.toggle('time-out', !!inTimeout);
-  label.textContent = inTimeout ? '⏸️ Time-out' : (matchData.current_half === 'second' ? '2nd Half' : '1st Half');
+  label.textContent = inTimeout
+    ? `⏸️ Time-out${lastTimeoutEvent.detail ? ' — ' + lastTimeoutEvent.detail : ''}`
+    : (matchData.current_half === 'second' ? '2nd Half' : '1st Half');
 }
 
 async function loadEvents() {
@@ -577,8 +580,16 @@ function renderEvents() {
     const icon = getEventIcon(event.event_type);
     const time = formatEventTime(event.match_time_seconds);
     const isMatchEvent = MATCH_EVENT_TYPES.includes(event.event_type);
-    const title = isMatchEvent ? formatEventType(event.event_type) : (event.player_name || 'Team');
-    const desc = isMatchEvent ? (event.detail || '') : formatEventType(event.event_type);
+    let title = isMatchEvent ? formatEventType(event.event_type) : (event.player_name || 'Team');
+    let desc = isMatchEvent ? (event.detail || '') : formatEventType(event.event_type);
+    // Time-outs: the calling team's name (stored in detail) goes in the title
+    if (event.event_type === 'timeout' && event.detail) {
+      title = `Time-out — ${event.detail}`;
+      desc = '1-minute team time-out';
+    } else if (event.event_type === 'timeout_end' && event.detail) {
+      title = `Time-out over — ${event.detail}`;
+      desc = 'Play resumed';
+    }
     
     return `
       <div class="event-item${isMatchEvent ? ' match-event' : ''}">
