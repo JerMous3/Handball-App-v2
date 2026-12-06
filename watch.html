@@ -96,6 +96,8 @@
   .timer { font-family: 'Bebas Neue', cursive; font-size: 56px; color: var(--accent); letter-spacing: 3px;
     text-shadow: 0 0 30px rgba(232, 255, 0, 0.3); line-height: 1; }
   .half-label { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; color: var(--muted); margin-top: 8px; }
+  .half-label.time-out { color: var(--accent2); font-weight: 700; animation: timeoutPulse 1.5s infinite; }
+  @keyframes timeoutPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
   
   .score-display { display: flex; align-items: center; justify-content: center; gap: 48px; margin-bottom: 32px; }
   .team-block { text-align: center; flex: 0 0 250px; }
@@ -117,6 +119,13 @@
   @keyframes slideIn { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: translateX(0); } }
   
   .event-icon { font-size: 24px; flex-shrink: 0; }
+  .event-item.match-event { background: rgba(0, 212, 255, 0.05); }
+
+  /* Missed shot: the goal ball with a red cross */
+  .miss-icon { position: relative; display: inline-block; line-height: 1; }
+  .miss-icon::after { content: '✕'; position: absolute; right: -0.3em; bottom: -0.2em;
+    font-family: Arial, sans-serif; font-size: 0.7em; font-weight: 900; line-height: 1;
+    color: var(--red); text-shadow: 0 0 2px #000, 0 0 2px #000; }
   .event-content { flex: 1; }
   .event-player { font-weight: 700; font-size: 15px; color: var(--text); margin-bottom: 2px; }
   .event-desc { font-size: 13px; color: var(--muted); }
@@ -512,6 +521,21 @@ function renderMatchInfo() {
   const secs = seconds % 60;
   document.getElementById('matchTimer').textContent = 
     `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+
+  updateHalfLabel();
+}
+
+// Shows "Time-out" while the latest time-out event has not been followed by
+// a "time-out over" event, otherwise the current half.
+function updateHalfLabel() {
+  const label = document.getElementById('halfLabel');
+  if (!label || !matchData) return;
+
+  const lastTimeoutEvent = events.find(e => e.event_type === 'timeout' || e.event_type === 'timeout_end');
+  const inTimeout = !isReplayMode && lastTimeoutEvent && lastTimeoutEvent.event_type === 'timeout';
+
+  label.classList.toggle('time-out', !!inTimeout);
+  label.textContent = inTimeout ? '⏸️ Time-out' : (matchData.current_half === 'second' ? '2nd Half' : '1st Half');
 }
 
 async function loadEvents() {
@@ -533,8 +557,12 @@ async function loadEvents() {
   }
 }
 
+// Events about the match itself rather than a player
+const MATCH_EVENT_TYPES = ['halftime', 'timeout', 'timeout_end'];
+
 function renderEvents() {
   const feed = document.getElementById('eventsFeed');
+  updateHalfLabel();
   
   if (events.length === 0) {
     feed.innerHTML = '<div style="text-align: center; padding: 40px; color: var(--muted);">No events yet</div>';
@@ -544,13 +572,16 @@ function renderEvents() {
   feed.innerHTML = events.map(event => {
     const icon = getEventIcon(event.event_type);
     const time = formatEventTime(event.match_time_seconds);
+    const isMatchEvent = MATCH_EVENT_TYPES.includes(event.event_type);
+    const title = isMatchEvent ? formatEventType(event.event_type) : (event.player_name || 'Team');
+    const desc = isMatchEvent ? (event.detail || '') : formatEventType(event.event_type);
     
     return `
-      <div class="event-item">
+      <div class="event-item${isMatchEvent ? ' match-event' : ''}">
         <div class="event-icon">${icon}</div>
         <div class="event-content">
-          <div class="event-player">${escapeHtml(event.player_name || 'Team')}</div>
-          <div class="event-desc">${escapeHtml(formatEventType(event.event_type))}</div>
+          <div class="event-player">${escapeHtml(title)}</div>
+          <div class="event-desc">${escapeHtml(desc)}</div>
         </div>
         <div class="event-time">${time}</div>
       </div>
@@ -568,7 +599,10 @@ function getEventIcon(type) {
     suspension: '⏱️',
     red: '🟥',
     substitution: '🔄',
-    shot: '🎾'
+    shot: '<span class="miss-icon">⚽</span>',
+    halftime: '🔔',
+    timeout: '⏸️',
+    timeout_end: '▶️'
   };
   return icons[type] || '📝';
 }
@@ -583,7 +617,10 @@ function formatEventType(type) {
     suspension: '2-minute suspension',
     red: 'Red card',
     substitution: 'Substitution',
-    shot: 'Shot attempt'
+    shot: 'Shot attempt',
+    halftime: 'Halftime',
+    timeout: 'Time-out',
+    timeout_end: 'Time-out over — play resumed'
   };
   return types[type] || type;
 }
@@ -623,6 +660,7 @@ function subscribeToMatch() {
       },
       (payload) => {
         matchData = payload.new;
+        if (!payload.new.is_live) isReplayMode = true;
         renderMatchInfo();
         
         if (!payload.new.is_live) {
@@ -665,6 +703,23 @@ function subscribeToEvents() {
             animateScore();
           }
         }
+      }
+    )
+    // The coach deleted or undid an event. Delete messages only carry the
+    // row's id and can't be filtered by match, so match the id locally.
+    .on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: 'live_events'
+      },
+      (payload) => {
+        const deletedId = payload.old && payload.old.id;
+        if (deletedId == null) return;
+        const before = events.length;
+        events = events.filter(e => e.id !== deletedId);
+        if (events.length !== before) renderEvents();
       }
     )
     .subscribe();

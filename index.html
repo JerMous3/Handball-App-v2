@@ -336,6 +336,46 @@
 
   .suspension-timer.urgent { color: var(--red); }
 
+  /* TEAM TIME-OUT (shown in the suspension list) */
+  .timeout-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface2);
+    border: 1px solid var(--accent2);
+    border-radius: 8px;
+    padding: 8px 12px;
+  }
+
+  .timeout-timer {
+    font-family: 'Bebas Neue', cursive;
+    font-size: 22px;
+    color: var(--accent2);
+  }
+
+  .timeout-item.expired { border-color: var(--red); animation: timeout-over 1s infinite; }
+  .timeout-item.expired .timeout-timer { color: var(--red); }
+
+  @keyframes timeout-over {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+
+  /* Missed shot: the goal ball with a red cross */
+  .miss-icon { position: relative; display: inline-block; line-height: 1; }
+  .miss-icon::after {
+    content: '✕';
+    position: absolute;
+    right: -0.3em;
+    bottom: -0.2em;
+    font-family: Arial, sans-serif;
+    font-size: 0.7em;
+    font-weight: 900;
+    line-height: 1;
+    color: #ff3b3b;
+    text-shadow: 0 0 2px #000, 0 0 2px #000;
+  }
+
   .no-suspensions {
     font-size: 12px;
     color: var(--muted);
@@ -964,6 +1004,8 @@
     .right-panel { gap: 10px; }
     .suspension-item { padding: 8px 10px; }
     .suspension-timer { font-size: 20px; }
+    .timeout-item { padding: 8px 10px; }
+    .timeout-timer { font-size: 20px; }
     .event-log { max-height: none; }
 
     /* GK modal: full screen on mobile */
@@ -2043,6 +2085,19 @@
         </div>
         <button onclick="recordAttack()" style="background: var(--accent); color: var(--bg); border: none; padding: 8px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; white-space: nowrap;">
           +1 Attack
+        </button>
+      </div>
+    </div>
+
+    <!-- Team Time-Outs -->
+    <div class="attack-counter-container" style="margin-top: 8px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+        <div>
+          <div style="font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px;">Time-Outs</div>
+          <div style="font-size: 12px; font-weight: 600; color: var(--text); line-height: 1.4; white-space: nowrap;" id="timeoutCounter">Us 0/3 · Opp 0/3</div>
+        </div>
+        <button onclick="openTimeoutPicker()" style="background: var(--accent2); color: var(--bg); border: none; padding: 8px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; white-space: nowrap;">
+          Time-Out
         </button>
       </div>
     </div>
@@ -3483,7 +3538,13 @@ window.pushUndo = pushUndo; // Expose immediately
 function undoLastAction() {
   if (!undoStack.length) return;
   const entry = undoStack.pop();
+  const logBefore = eventLog.slice();
   entry.applyUndo();
+
+  // LIVE BROADCASTING - Remove undone events from the watch page
+  if (typeof deleteLiveEvent === 'function') {
+    logBefore.filter(ev => !eventLog.includes(ev)).forEach(ev => deleteLiveEvent(ev));
+  }
   if (!undoStack.length) {
     const undoBtn = document.getElementById('undoBtn');
     const mobileUndoBtn = document.getElementById('mobileUndoBtn');
@@ -3617,6 +3678,9 @@ function toggleTimer() {
   const btn = document.getElementById('startStopBtn');
   
   if (window.timerRunning) {
+    // Resuming the match ends a running (or finished) team time-out
+    if (window.activeTimeout) endTimeout(true);
+
     // Starting timer
     btn.textContent = '⏸ Pause';
     btn.classList.add('active');
@@ -3726,8 +3790,9 @@ async function resetTimer() {
   // Clear event log
   eventLog.length = 0;
   
-  // Clear active suspensions
+  // Clear active suspensions and time-out
   activeSuspensions.length = 0;
+  if (window.activeTimeout) endTimeout(false);
   
   // Clear undo stack
   undoStack.length = 0;
@@ -3757,6 +3822,15 @@ async function resetTimer() {
 
 function switchHalf() {
   const wasFirst = window.currentHalf === 1;
+
+  // Log the end of the 1st half at the time it ended, before the timer resets
+  if (wasFirst) {
+    if (window.activeTimeout) endTimeout(false);
+    updateTimerDisplay();
+    const halftimeEv = addEventNoPlayer('halftime', '— Halftime — 1st half ended');
+    if (typeof broadcastEvent === 'function') broadcastEvent('halftime', null, '1st half ended', halftimeEv);
+  }
+
   window.currentHalf = window.currentHalf === 1 ? 2 : 1;
   
   // Update timer label to show current half
@@ -3777,7 +3851,6 @@ function switchHalf() {
     // Clear any expired suspensions
     activeSuspensions.length = 0;
     renderSuspensions();
-    addEventNoPlayer('halftime', '— Halftime — Timer reset');
   }
   
   updateTimerDisplay();
@@ -3789,6 +3862,7 @@ function addEventNoPlayer(type, label) {
   eventLog.unshift(ev);
   renderEventLog();
   if (window.markMatchDirty) window.markMatchDirty();
+  return ev;
 }
 
 function getCurrentTime() {
@@ -3830,11 +3904,12 @@ window.tickSuspensions = tickSuspensions;
 
 function renderSuspensions() {
   const el = document.getElementById('suspensionList');
-  if (activeSuspensions.length === 0) {
+  const timeoutHtml = renderTimeoutCard();
+  if (activeSuspensions.length === 0 && !timeoutHtml) {
     el.innerHTML = '<div class="no-suspensions">No active suspensions</div>';
     return;
   }
-  el.innerHTML = activeSuspensions.map(s => {
+  el.innerHTML = timeoutHtml + activeSuspensions.map(s => {
     const m = Math.floor(s.remaining/60), sec = s.remaining%60;
     const urgent = s.remaining <= 30;
     return `<div class="suspension-item">
@@ -3846,6 +3921,136 @@ function renderSuspensions() {
     </div>`;
   }).join('');
 }
+
+// TEAM TIME-OUTS
+// A time-out pauses the match timer and counts down 1 minute in the
+// suspension list. When it reaches zero nothing else happens: the time-out
+// ends when the user resumes the match with Start.
+const TIMEOUT_SECONDS = 60;
+const TIMEOUTS_PER_TEAM = 3;
+window.activeTimeout = null; // { team, name, endsAt, event, interval }
+
+function timeoutTeamName(team) {
+  return team === 'us' ? (window.teamName || 'Home') : (window.opponent || 'Opponent');
+}
+
+function countTimeouts(team) {
+  return eventLog.filter(e => e.type === 'timeout' && e.team === team).length;
+}
+
+function renderTimeoutCounter() {
+  const el = document.getElementById('timeoutCounter');
+  if (el) el.textContent = `Us ${countTimeouts('us')}/${TIMEOUTS_PER_TEAM} · Opp ${countTimeouts('opp')}/${TIMEOUTS_PER_TEAM}`;
+}
+
+function timeoutRemaining() {
+  const t = window.activeTimeout;
+  return t ? Math.max(0, Math.ceil((t.endsAt - Date.now()) / 1000)) : 0;
+}
+
+function renderTimeoutCard() {
+  const t = window.activeTimeout;
+  if (!t) return '';
+  const remaining = timeoutRemaining();
+  const expired = remaining === 0;
+  return `<div class="timeout-item${expired ? ' expired' : ''}">
+      <div>
+        <div class="suspension-name">⏸️ Time-out — ${escapeHtml(t.name)}</div>
+        <div style="font-size:10px;color:var(--muted)">${expired ? 'Time-out over — press Start to resume' : '1-min team time-out'}</div>
+      </div>
+      <div class="timeout-timer">${pad(Math.floor(remaining / 60))}:${pad(remaining % 60)}</div>
+    </div>`;
+}
+
+function openTimeoutPicker() {
+  if (window.activeTimeout) {
+    showToast('A time-out is still active — press Start to resume the match first', 'info');
+    return;
+  }
+  document.getElementById('timeoutModal')?.remove();
+
+  const teamButton = (team) => {
+    const used = countTimeouts(team);
+    const full = used >= TIMEOUTS_PER_TEAM;
+    return `<button onclick="startTimeout('${team}')" style="
+        width: 100%; background: var(--surface2); border: 1px solid ${full ? 'var(--red)' : 'var(--accent2)'};
+        color: var(--text); padding: 14px; border-radius: 8px; font-weight: 700; font-size: 15px;
+        cursor: pointer; margin-bottom: 10px; display: flex; justify-content: space-between; gap: 8px;">
+        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(timeoutTeamName(team))}</span>
+        <span style="color: ${full ? 'var(--red)' : 'var(--muted)'}; font-weight: 600; white-space: nowrap;">${used}/${TIMEOUTS_PER_TEAM}${full ? ' used' : ''}</span>
+      </button>`;
+  };
+
+  const modal = document.createElement('div');
+  modal.id = 'timeoutModal';
+  modal.innerHTML = `
+    <div style="position: fixed; inset: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center;
+      justify-content: center; z-index: 10000;" onclick="if (event.target === this) this.parentElement.remove()">
+      <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px;
+        max-width: 360px; width: 90%; box-shadow: 0 20px 60px rgba(0,0,0,0.5);">
+        <div style="font-family: 'Bebas Neue', cursive; font-size: 26px; color: var(--accent2); text-align: center;
+          letter-spacing: 1px; margin-bottom: 4px;">⏸️ Time-Out</div>
+        <div style="color: var(--muted); font-size: 13px; text-align: center; margin-bottom: 18px;">Which team called the time-out?</div>
+        ${teamButton('us')}
+        ${teamButton('opp')}
+        <button onclick="document.getElementById('timeoutModal').remove()" style="width: 100%; background: none;
+          border: none; color: var(--muted); padding: 10px; font-size: 14px; cursor: pointer;">Cancel</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+}
+
+function startTimeout(team) {
+  document.getElementById('timeoutModal')?.remove();
+  if (window.activeTimeout) return;
+
+  // Pause the match timer if it is running
+  if (window.timerRunning) toggleTimer();
+
+  const name = timeoutTeamName(team);
+  const ev = { type: 'timeout', name: `Time-out — ${name}`, time: getCurrentTime(), extra: '', team };
+  eventLog.unshift(ev);
+
+  window.activeTimeout = { team, name, endsAt: Date.now() + TIMEOUT_SECONDS * 1000, event: ev, interval: null };
+  window.activeTimeout.interval = setInterval(() => {
+    renderSuspensions();
+    if (timeoutRemaining() === 0 && window.activeTimeout) {
+      clearInterval(window.activeTimeout.interval);
+      window.activeTimeout.interval = null;
+    }
+  }, 250);
+
+  pushUndo(() => {
+    const i = eventLog.indexOf(ev);
+    if (i !== -1) eventLog.splice(i, 1);
+    if (window.activeTimeout && window.activeTimeout.event === ev) endTimeout(false);
+  });
+
+  renderEventLog();
+  renderSuspensions();
+  if (window.markMatchDirty) window.markMatchDirty();
+
+  // LIVE BROADCASTING
+  if (typeof broadcastEvent === 'function') broadcastEvent('timeout', null, name, ev);
+}
+
+// Ends the time-out. broadcast: tell supporters that play resumed.
+function endTimeout(broadcast) {
+  const t = window.activeTimeout;
+  if (!t) return;
+  if (t.interval) clearInterval(t.interval);
+  window.activeTimeout = null;
+  renderSuspensions();
+
+  // Linked to the time-out's log entry, so deleting that entry removes both
+  if (broadcast && typeof broadcastEvent === 'function' && eventLog.includes(t.event)) {
+    broadcastEvent('timeout_end', null, t.name, t.event, 'liveEndEventId');
+  }
+}
+
+window.openTimeoutPicker = openTimeoutPicker;
+window.startTimeout = startTimeout;
+window.endTimeout = endTimeout;
 
 // STATS
 function updateStats() {
@@ -3903,13 +4108,15 @@ window.updateStats = updateStats;
 
 // EVENT LOG
 const eventIcons = {
-  goal:'⚽', shot:'🎯', assist:'🤝', yellow:'🟡',
-  suspension:'⏱️', red:'🟥', save:'🧤', goal_against:'🥅', substitution:'🔄', halftime:'🔔'
+  goal:'⚽', shot:'<span class="miss-icon">⚽</span>', assist:'🤝', yellow:'🟡',
+  suspension:'⏱️', red:'🟥', save:'🧤', goal_against:'🥅', substitution:'🔄', halftime:'🔔',
+  timeout:'⏸️'
 };
 const eventColors = {
   goal:'var(--accent)', shot:'var(--green)', assist:'var(--accent2)',
   yellow:'var(--yellow)', suspension:'#ff9800', red:'var(--red)',
-  save:'var(--gk-accent)', goal_against:'var(--red)', substitution:'var(--muted)', halftime:'var(--muted)'
+  save:'var(--gk-accent)', goal_against:'var(--red)', substitution:'var(--muted)', halftime:'var(--muted)',
+  timeout:'var(--accent2)'
 };
 
 function renderEventLog() {
@@ -3920,11 +4127,12 @@ function renderEventLog() {
       <div class="event-icon">${eventIcons[e.type]||'•'}</div>
       <div style="flex:1;min-width:0">
         <div class="event-name">${escapeHtml(e.name)}</div>
-        <div class="event-type">${escapeHtml(e.type.replace('_',' '))}${e.extra?' · '+escapeHtml(e.extra):''}</div>
+        <div class="event-type">${escapeHtml(e.type === 'timeout' ? 'time-out' : e.type.replace('_',' '))}${e.extra?' · '+escapeHtml(e.extra):''}</div>
       </div>
       <button onclick="deleteEvent(${idx})" style="background:var(--red);color:white;border:none;padding:4px 8px;border-radius:4px;font-size:11px;cursor:pointer;margin-left:8px;" title="Delete event">×</button>
     </div>`).join('');
   el.innerHTML = html || '<div style="font-size:12px;color:var(--muted);text-align:center;padding:10px">No events yet</div>';
+  renderTimeoutCounter();
 }
 
 function addEvent(type, player, extra, meta) {
@@ -3949,6 +4157,14 @@ window.deleteEvent = function deleteEvent(idx) {
   if (!confirm('Delete this event? Stats will be adjusted.')) return;
   
   const event = eventLog[idx];
+
+  // LIVE BROADCASTING - Remove the event from the watch page
+  if (typeof deleteLiveEvent === 'function') deleteLiveEvent(event);
+
+  // Deleting a running time-out cancels its countdown
+  if (event.type === 'timeout' && window.activeTimeout && window.activeTimeout.event === event) {
+    endTimeout(false);
+  }
   
   // Find player row by stored playerId
   const playerRow = event.playerId
