@@ -2092,9 +2092,9 @@
     <!-- Team Time-Outs -->
     <div class="attack-counter-container" style="margin-top: 8px;">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-        <div>
+        <div style="min-width: 0;">
           <div style="font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px;">Time-Outs</div>
-          <div style="font-size: 12px; font-weight: 600; color: var(--text); line-height: 1.4; white-space: nowrap;" id="timeoutCounter">Us 0/3 · Opp 0/3</div>
+          <div style="font-size: 12px; font-weight: 600; color: var(--text); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" id="timeoutCounter">Home 0/3 · Away 0/3</div>
         </div>
         <button onclick="openTimeoutPicker()" style="background: var(--accent2); color: var(--bg); border: none; padding: 8px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; white-space: nowrap;">
           Time-Out
@@ -3933,7 +3933,7 @@ const TIMEOUTS_PER_TEAM = 3;
 window.activeTimeout = null; // { team, name, endsAt, event, interval }
 
 function timeoutTeamName(team) {
-  return team === 'us' ? (window.teamName || 'Home') : (window.opponent || 'Opponent');
+  return team === 'us' ? (window.teamName || 'Home') : (window.opponent || 'Away');
 }
 
 function countTimeouts(team) {
@@ -3942,7 +3942,11 @@ function countTimeouts(team) {
 
 function renderTimeoutCounter() {
   const el = document.getElementById('timeoutCounter');
-  if (el) el.textContent = `Us ${countTimeouts('us')}/${TIMEOUTS_PER_TEAM} · Opp ${countTimeouts('opp')}/${TIMEOUTS_PER_TEAM}`;
+  if (!el) return;
+  el.textContent = ['us', 'opp']
+    .map(team => `${timeoutTeamName(team)} ${countTimeouts(team)}/${TIMEOUTS_PER_TEAM}`)
+    .join(' · ');
+  el.title = el.textContent; // full text on hover when long names are cut off
 }
 
 function timeoutRemaining() {
@@ -4966,6 +4970,9 @@ window.saveRosterToCloud = saveRosterToCloud;
 window.loadSelectedRoster = loadSelectedRoster;
 window.deleteSelectedRoster = deleteSelectedRoster;
 window.switchAuthTab = switchAuthTab;
+
+// Show the Home/Away team names in the time-out counter from the start
+renderTimeoutCounter();
 
 } // end initMatch
 
