@@ -251,9 +251,13 @@ async function trackMatchAnalytics(matchId, teamName, opponent) {
 
 /**
  * Broadcast an event to all viewers
- * This gets called automatically when coaches record events
+ * This gets called automatically when coaches record events.
+ *
+ * localEvent is the matching entry in the tracker's event log. Once the row
+ * is inserted, its id is stored on that entry under idKey, so deleting or
+ * undoing the entry can remove it from the watch page as well.
  */
-async function broadcastEvent(eventType, player, detail = '') {
+async function broadcastEvent(eventType, player, detail = '', localEvent = null, idKey = 'liveEventId') {
   if (!isLiveBroadcasting || !currentLiveMatchId) return;
 
   // Get current match time from DOM
@@ -286,8 +290,34 @@ async function broadcastEvent(eventType, player, detail = '') {
   };
 
   // Add to queue for batch processing
-  liveUpdateQueue.push({ type: 'event', data: eventData });
+  liveUpdateQueue.push({ type: 'event', data: eventData, localEvent, idKey });
   processLiveUpdateQueue();
+}
+
+/**
+ * Remove the broadcast rows of a tracker event log entry (deleted or undone).
+ * Rows still waiting in the queue are deleted as soon as their insert returns.
+ */
+function deleteLiveEvent(localEvent) {
+  if (!localEvent) return;
+  localEvent._liveDeleted = true;
+  ['liveEventId', 'liveEndEventId'].forEach(key => {
+    if (localEvent[key] != null) {
+      liveUpdateQueue.push({ type: 'delete', id: localEvent[key] });
+    }
+  });
+  processLiveUpdateQueue();
+}
+
+/** Insert one event row and return its id (null if the id can't be read back). */
+async function insertLiveEvent(data) {
+  const { data: row, error } = await _supabase.from('live_events').insert(data).select('id').single();
+  if (!error) return { id: row ? row.id : null };
+
+  // If reading the new row back is not allowed, still insert the event.
+  // A failed insert writes nothing, so trying again can't duplicate it.
+  const retry = await _supabase.from('live_events').insert(data);
+  return { id: null, error: retry.error };
 }
 
 /**
@@ -346,12 +376,31 @@ async function processLiveUpdateQueue() {
 
     for (const update of updates) {
       if (update.type === 'event') {
-        const { error } = await _supabase.from('live_events').insert(update.data);
+        const { id, error } = await insertLiveEvent(update.data);
+        if (!error && id != null && update.localEvent) {
+          if (update.localEvent._liveDeleted) {
+            // Deleted in the tracker while this insert was on its way
+            liveUpdateQueue.push({ type: 'delete', id });
+          } else {
+            update.localEvent[update.idKey || 'liveEventId'] = id;
+          }
+        }
         if (error) {
           console.error('❌ Event insert failed:', error);
           if (typeof logError === 'function') {
             logError('broadcast_event_failed', new Error(error.message), {
               event_type: update.data.event_type,
+              match_id: currentLiveMatchId,
+              error_details: error
+            });
+          }
+        }
+      } else if (update.type === 'delete') {
+        const { error } = await _supabase.from('live_events').delete().eq('id', update.id);
+        if (error) {
+          console.error('❌ Event delete failed:', error);
+          if (typeof logError === 'function') {
+            logError('broadcast_event_delete_failed', new Error(error.message), {
               match_id: currentLiveMatchId,
               error_details: error
             });
@@ -447,42 +496,49 @@ window.wrapLiveBroadcastFunctions = function() {
     return;
   }
   
+  // Runs a record function and returns the event log entry it added (if any)
+  const withNewLogEntry = (fn) => {
+    const log = window.eventLog || [];
+    const before = log[0];
+    fn();
+    return log[0] !== before ? log[0] : null;
+  };
+
   // Enhanced recordGoal
   window.recordGoal = function(player) {
-    console.log('⚽ recordGoal wrapper called');
-    _originalRecordGoal(player);
-    broadcastEvent('goal', player);
+    const ev = withNewLogEntry(() => _originalRecordGoal(player));
+    broadcastEvent('goal', player, '', ev);
     updateLiveScore();
   };
 
   // Enhanced recordShot
   window.recordShot = function(player) {
-    _originalRecordShot(player);
-    broadcastEvent('shot', player);
+    const ev = withNewLogEntry(() => _originalRecordShot(player));
+    broadcastEvent('shot', player, '', ev);
   };
 
   // Enhanced recordAssist
   window.recordAssist = function(player) {
-    _originalRecordAssist(player);
-    broadcastEvent('assist', player);
+    const ev = withNewLogEntry(() => _originalRecordAssist(player));
+    broadcastEvent('assist', player, '', ev);
   };
 
   // Enhanced recordYellow
   window.recordYellow = function(player) {
-    _originalRecordYellow(player);
-    broadcastEvent('yellow', player);
+    const ev = withNewLogEntry(() => _originalRecordYellow(player));
+    broadcastEvent('yellow', player, '', ev);
   };
 
   // Enhanced recordSuspension
   window.recordSuspension = function(player) {
-    _originalRecordSuspension(player);
-    broadcastEvent('suspension', player, '2-minute suspension');
+    const ev = withNewLogEntry(() => _originalRecordSuspension(player));
+    broadcastEvent('suspension', player, '2-minute suspension', ev);
   };
 
   // Enhanced recordRed
   window.recordRed = function(player) {
-    _originalRecordRed(player);
-    broadcastEvent('red', player);
+    const ev = withNewLogEntry(() => _originalRecordRed(player));
+    broadcastEvent('red', player, '', ev);
   };
 
   // Enhanced confirmShot (goalkeeper saves/goals against)
@@ -491,12 +547,12 @@ window.wrapLiveBroadcastFunctions = function() {
     const originalGkPlayer = window.currentGkPlayer;
     const originalZone = window.selectedZone;
     
-    _originalConfirmShot();
+    const ev = withNewLogEntry(() => _originalConfirmShot());
     
     if (originalShotType === 'save') {
-      broadcastEvent('save', originalGkPlayer, getZoneName(originalZone));
+      broadcastEvent('save', originalGkPlayer, getZoneName(originalZone), ev);
     } else {
-      broadcastEvent('goal_against', originalGkPlayer, getZoneName(originalZone));
+      broadcastEvent('goal_against', originalGkPlayer, getZoneName(originalZone), ev);
       updateLiveScore();
     }
   };
@@ -858,6 +914,7 @@ function formatMatchTime(seconds) {
 window.startLiveMatch = startLiveMatch;
 window.stopLiveMatch = stopLiveMatch;
 window.broadcastEvent = broadcastEvent;
+window.deleteLiveEvent = deleteLiveEvent;
 window.copyLiveUrl = copyLiveUrl;
 window.shareLiveUrl = shareLiveUrl;
 
