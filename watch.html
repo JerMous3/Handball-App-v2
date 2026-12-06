@@ -174,7 +174,7 @@
       <span>Back to Matches</span>
     </button>
     
-    <div class="mode-tabs">
+    <div class="mode-tabs" id="modeTabs">
       <button class="mode-tab active" id="tabLive" onclick="switchMode('live')">
         🔴 Live Now
       </button>
@@ -335,11 +335,15 @@ function showBrowseMode() {
   document.getElementById('browseMode').style.display = 'block';
   document.getElementById('watchMode').style.display = 'none';
   document.getElementById('statusBadge').style.display = 'none';
+  document.getElementById('modeTabs').style.display = '';
 }
 
 function showWatchMode() {
   document.getElementById('browseMode').style.display = 'none';
   document.getElementById('watchMode').style.display = 'block';
+  // The Live / Replays tabs only switch the match list, which isn't shown
+  // while watching a match; "Back to Matches" leads to it instead.
+  document.getElementById('modeTabs').style.display = 'none';
 }
 
 // BROWSE MODE - LOAD MATCHES
