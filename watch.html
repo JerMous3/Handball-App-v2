@@ -260,6 +260,8 @@
   
   <div class="events-section">
     <h2 class="section-title">Match Events</h2>
+    <p class="page-subtitle" id="namesNote" style="display: none; margin-bottom: 12px;">Player names are only shown through the coach's link.</p>
+    <button class="back-btn" id="shareBtn" onclick="shareMatch()" style="display: none; margin-bottom: 12px;">📱 Share link with names</button>
     <div class="events-feed" id="eventsFeed">
       <div style="text-align: center; padding: 40px; color: var(--muted);">
         No events yet
@@ -272,15 +274,19 @@
 // URL Parameters
 const urlParams = new URLSearchParams(window.location.search);
 const matchId = urlParams.get('match');
+// Only in the link the coach shares; it is what unlocks player names
+const shareKey = urlParams.get('key');
 
 // App State
 let currentMode = matchId ? 'watch' : 'live'; // Auto-switch to watch if match ID present
 let matches = [];
 let matchData = null;
 let events = [];
-let matchSubscription = null;
-let eventsSubscription = null;
 let isReplayMode = false;
+
+// How often a live match is fetched again
+const REFRESH_MS = 3000;
+let refreshTimer = null;
 
 // Match and player names are typed by whoever broadcasts the match, so escape
 // them before they go into innerHTML.
@@ -300,7 +306,7 @@ function initApp() {
   if (matchId) {
     // Watch specific match
     showWatchMode();
-    loadMatch(matchId);
+    loadMatch();
   } else {
     // Browse mode
     showBrowseMode();
@@ -356,29 +362,20 @@ async function loadMatches() {
   emptyState.style.display = 'none';
   
   try {
-    let query = _supabase.from('live_matches').select('*');
-    
-    if (currentMode === 'live') {
-      // Show only live matches
-      query = query.eq('is_live', true).order('started_at', { ascending: false });
-    } else {
-      // Show replays
-      query = query.eq('is_live', false).order('ended_at', { ascending: false });
-      
-      // Apply time filter for replays
-      const periodFilter = document.getElementById('periodFilter').value;
-      if (periodFilter !== 'all') {
-        const daysBack = parseInt(periodFilter);
-        const cutoffDate = new Date();
-        cutoffDate.setDate(cutoffDate.getDate() - daysBack);
-        query = query.gte('ended_at', cutoffDate.toISOString());
-      }
+    // Everybody can browse; the list holds teams and scores, no player names
+    let since = null;
+    const periodFilter = document.getElementById('periodFilter').value;
+    if (currentMode !== 'live' && periodFilter !== 'all') {
+      since = new Date(Date.now() - parseInt(periodFilter) * 24 * 60 * 60 * 1000).toISOString();
     }
-    
-    const { data, error } = await query;
-    
+
+    const { data, error } = await _supabase.rpc('list_broadcasts', {
+      p_live: currentMode === 'live',
+      p_since: since
+    });
+
     if (error) throw error;
-    
+
     matches = data || [];
     renderMatches();
     
@@ -474,47 +471,110 @@ function watchMatch(id, isReplay) {
 }
 
 // WATCH MODE - LOAD MATCH
-async function loadMatch(id) {
+// The database leaves player names out unless the link has the match's key or
+// the coach who broadcast it is signed in.
+async function fetchBroadcast() {
+  const { data, error } = await _supabase.rpc('get_broadcast', { p_match_id: matchId, p_key: shareKey });
+  if (error) throw error;
+  return data; // null if there is no such match
+}
+
+async function loadMatch() {
   try {
-    const { data, error } = await _supabase
-      .from('live_matches')
-      .select('*')
-      .eq('id', id)
-      .single();
-    
-    if (error) throw error;
-    
-    matchData = data;
-    isReplayMode = !data.is_live;
-    
+    const broadcast = await fetchBroadcast();
+    if (!broadcast) throw new Error('No match with this id');
+
+    matchData = broadcast.match;
+    events = broadcast.events;
+    isReplayMode = !matchData.is_live;
+
     renderMatchInfo();
-    await loadEvents();
-    
+    renderEvents();
+
     if (isReplayMode) {
       updateReplayBadge();
     } else {
       updateLiveBadge();
-      subscribeToMatch();
-      subscribeToEvents();
+      scheduleRefresh();
     }
-    
+
   } catch (error) {
     console.error('Error loading match:', error);
-    document.getElementById('watchMode').innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon">❌</div>
-        <div class="empty-title">Match Not Found</div>
-        <div class="empty-text">This match may have been deleted or does not exist.</div>
-        <button onclick="window.location.href='watch.html'" class="back-btn" style="margin-top: 20px;">
-          ← Back to Matches
-        </button>
-      </div>
-    `;
+    showMatchNotFound();
   }
 }
 
+function showMatchNotFound() {
+  document.getElementById('statusBadge').style.display = 'none';
+  document.getElementById('watchMode').innerHTML = `
+    <div class="empty-state">
+      <div class="empty-icon">❌</div>
+      <div class="empty-title">Match Not Found</div>
+      <div class="empty-text">This match may have been deleted or does not exist.</div>
+      <button onclick="window.location.href='watch.html'" class="back-btn" style="margin-top: 20px;">
+        ← Back to Matches
+      </button>
+    </div>
+  `;
+}
+
+// LIVE UPDATES
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refreshMatch, REFRESH_MS);
+}
+
+async function refreshMatch() {
+  clearTimeout(refreshTimer);
+  // A hidden tab waits; it catches up as soon as it is shown again
+  if (isReplayMode || document.hidden) return;
+
+  let broadcast;
+  try {
+    broadcast = await fetchBroadcast();
+  } catch (error) {
+    // Bad signal: keep what is on screen and try again
+    console.error('Error refreshing match:', error);
+    scheduleRefresh();
+    return;
+  }
+  if (isReplayMode) return; // another refresh already saw the match end
+
+  if (!broadcast) {
+    isReplayMode = true;
+    showMatchNotFound();
+    return;
+  }
+
+  const scored = broadcast.match.score_home !== matchData.score_home ||
+                 broadcast.match.score_away !== matchData.score_away;
+  const eventsChanged = JSON.stringify(broadcast.events) !== JSON.stringify(events);
+
+  matchData = broadcast.match;
+  events = broadcast.events;
+  isReplayMode = !matchData.is_live;
+
+  renderMatchInfo();
+  if (eventsChanged) renderEvents();
+  if (scored) animateScore();
+
+  if (isReplayMode) {
+    showMatchEnded();
+  } else {
+    scheduleRefresh();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && matchData && !isReplayMode) refreshMatch();
+});
+
 function renderMatchInfo() {
   if (!matchData) return;
+
+  document.getElementById('namesNote').style.display = matchData.show_names ? 'none' : 'block';
+  // The database only hands the key to the coach who broadcast this match
+  document.getElementById('shareBtn').style.display = matchData.share_key ? 'flex' : 'none';
   
   document.getElementById('homeTeam').textContent = matchData.team_name || 'Home';
   document.getElementById('awayTeam').textContent = matchData.opponent || 'Away';
@@ -545,22 +605,18 @@ function updateHalfLabel() {
     : (matchData.current_half === 'second' ? '2nd Half' : '1st Half');
 }
 
-async function loadEvents() {
+async function shareMatch() {
+  const url = `${window.location.origin}${window.location.pathname}?match=${matchId}&key=${matchData.share_key}`;
+  const button = document.getElementById('shareBtn');
   try {
-    const { data, error } = await _supabase
-      .from('live_events')
-      .select('*')
-      .eq('live_match_id', matchId)
-      .order('created_at', { ascending: false })
-      .limit(100);
-    
-    if (error) throw error;
-    
-    events = data || [];
-    renderEvents();
-    
+    if (navigator.share) {
+      await navigator.share({ title: 'Watch our match', url });
+    } else {
+      await navigator.clipboard.writeText(url);
+      button.textContent = '✓ Link copied';
+    }
   } catch (error) {
-    console.error('Error loading events:', error);
+    if (error.name !== 'AbortError') prompt('Copy this link:', url);
   }
 }
 
@@ -582,6 +638,12 @@ function renderEvents() {
     const isMatchEvent = MATCH_EVENT_TYPES.includes(event.event_type);
     let title = isMatchEvent ? formatEventType(event.event_type) : (event.player_name || 'Team');
     let desc = isMatchEvent ? (event.detail || '') : formatEventType(event.event_type);
+    // No names: say which team it was. A conceded goal is the opponent's goal.
+    if (!isMatchEvent && !matchData.show_names) {
+      const conceded = event.event_type === 'goal_against';
+      title = (conceded ? matchData.opponent : matchData.team_name) || 'Team';
+      if (conceded) desc = 'Goal scored';
+    }
     // Time-outs: the calling team's name (stored in detail) goes in the title
     if (event.event_type === 'timeout' && event.detail) {
       title = `Time-out — ${event.detail}`;
@@ -659,85 +721,6 @@ function updateReplayBadge() {
   badge.className = 'badge replay';
   badge.innerHTML = '<span>📼 Replay</span>';
   badge.style.display = 'flex';
-}
-
-// REAL-TIME SUBSCRIPTIONS (for live matches only)
-function subscribeToMatch() {
-  matchSubscription = _supabase
-    .channel(`match-${matchId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'live_matches',
-        filter: `id=eq.${matchId}`
-      },
-      (payload) => {
-        matchData = payload.new;
-        if (!payload.new.is_live) isReplayMode = true;
-        renderMatchInfo();
-        
-        if (!payload.new.is_live) {
-          showMatchEnded();
-        }
-      }
-    )
-    .subscribe();
-}
-
-function subscribeToEvents() {
-  eventsSubscription = _supabase
-    .channel(`events-${matchId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'live_events',
-        filter: `live_match_id=eq.${matchId}`
-      },
-      (payload) => {
-        console.log('📥 Received event:', payload.new);
-        
-        // Check if event already exists (prevent duplicates)
-        const isDuplicate = events.some(e => {
-          const matches = e.id === payload.new.id;
-          if (matches) {
-            console.log('⏭️ Skipping duplicate event ID:', e.id);
-          }
-          return matches;
-        });
-        
-        if (!isDuplicate) {
-          console.log('✅ Adding new event');
-          events.unshift(payload.new);
-          renderEvents();
-          
-          if (payload.new.event_type === 'goal' || payload.new.event_type === 'goal_against') {
-            animateScore();
-          }
-        }
-      }
-    )
-    // The coach deleted or undid an event. Delete messages only carry the
-    // row's id and can't be filtered by match, so match the id locally.
-    .on(
-      'postgres_changes',
-      {
-        event: 'DELETE',
-        schema: 'public',
-        table: 'live_events'
-      },
-      (payload) => {
-        const deletedId = payload.old && payload.old.id;
-        if (deletedId == null) return;
-        const before = events.length;
-        events = events.filter(e => e.id !== deletedId);
-        if (events.length !== before) renderEvents();
-      }
-    )
-    .subscribe();
 }
 
 function animateScore() {
