@@ -195,7 +195,7 @@
 <div class="browse-container" id="browseMode">
   <div class="page-header">
     <h1 class="page-title" id="browseTitle">Live Matches</h1>
-    <p class="page-subtitle" id="browseSubtitle">Watch matches in real-time</p>
+    <p class="page-subtitle" id="browseSubtitle">Your matches. Share a match link to let others watch.</p>
   </div>
   
   <div class="filters" id="replayFilters" style="display: none;">
@@ -228,7 +228,7 @@
   
   <div class="empty-state" id="emptyState" style="display: none;">
     <div class="empty-icon">🏐</div>
-    <div class="empty-title">No Matches Found</div>
+    <div class="empty-title" id="emptyTitle">No Matches Found</div>
     <div class="empty-text" id="emptyText">There are no live matches at the moment.</div>
   </div>
 </div>
@@ -278,9 +278,16 @@ let currentMode = matchId ? 'watch' : 'live'; // Auto-switch to watch if match I
 let matches = [];
 let matchData = null;
 let events = [];
-let matchSubscription = null;
-let eventsSubscription = null;
 let isReplayMode = false;
+
+// How often a live match is fetched again
+const REFRESH_MS = 3000;
+let refreshTimer = null;
+
+// The signed-in coach, or null for somebody who only has a match link
+const sessionReady = _supabase.auth.getSession()
+  .then(({ data }) => data.session)
+  .catch(() => null);
 
 // Match and player names are typed by whoever broadcasts the match, so escape
 // them before they go into innerHTML.
@@ -300,7 +307,7 @@ function initApp() {
   if (matchId) {
     // Watch specific match
     showWatchMode();
-    loadMatch(matchId);
+    loadMatch();
   } else {
     // Browse mode
     showBrowseMode();
@@ -319,12 +326,12 @@ function switchMode(mode) {
   // Update page content
   if (mode === 'live') {
     document.getElementById('browseTitle').textContent = 'Live Matches';
-    document.getElementById('browseSubtitle').textContent = 'Watch matches in real-time';
+    document.getElementById('browseSubtitle').textContent = 'Your matches. Share a match link to let others watch.';
     document.getElementById('replayFilters').style.display = 'none';
-    document.getElementById('emptyText').textContent = 'There are no live matches at the moment.';
+    document.getElementById('emptyText').textContent = 'You have no live matches at the moment.';
   } else {
     document.getElementById('browseTitle').textContent = 'Match Replays';
-    document.getElementById('browseSubtitle').textContent = 'Watch previously broadcasted matches';
+    document.getElementById('browseSubtitle').textContent = 'Your earlier broadcasts. Share a match link to let others watch.';
     document.getElementById('replayFilters').style.display = 'flex';
     document.getElementById('emptyText').textContent = 'No replays found for the selected time period.';
   }
@@ -356,8 +363,16 @@ async function loadMatches() {
   emptyState.style.display = 'none';
   
   try {
-    let query = _supabase.from('live_matches').select('*');
-    
+    // Matches are never listed publicly: a coach sees their own, anyone else
+    // needs the link to a match.
+    const session = await sessionReady;
+    if (!session) {
+      showLinkNeeded();
+      return;
+    }
+
+    let query = _supabase.from('live_matches').select('*').eq('coach_user_id', session.user.id);
+
     if (currentMode === 'live') {
       // Show only live matches
       query = query.eq('is_live', true).order('started_at', { ascending: false });
@@ -386,6 +401,17 @@ async function loadMatches() {
     console.error('Error loading matches:', error);
     grid.innerHTML = '<div style="text-align: center; padding: 40px; color: var(--red);">Failed to load matches</div>';
   }
+}
+
+function showLinkNeeded() {
+  document.getElementById('matchesGrid').innerHTML = '';
+  document.getElementById('modeTabs').style.display = 'none';
+  document.querySelector('.back-btn').style.visibility = 'hidden';
+  document.querySelector('.page-header').style.display = 'none';
+  document.getElementById('replayFilters').style.display = 'none';
+  document.getElementById('emptyTitle').textContent = 'Watching a match?';
+  document.getElementById('emptyText').textContent = 'Open the link the coach shared with you. Coaches can sign in to the app to see their own matches.';
+  document.getElementById('emptyState').style.display = 'block';
 }
 
 function renderMatches() {
@@ -474,44 +500,107 @@ function watchMatch(id, isReplay) {
 }
 
 // WATCH MODE - LOAD MATCH
-async function loadMatch(id) {
+// The only way to read somebody else's match: ask for it by the id in the link.
+async function fetchBroadcast() {
+  const { data, error } = await _supabase.rpc('get_broadcast', { p_match_id: matchId });
+  if (error) throw error;
+  return data; // null if there is no such match
+}
+
+async function loadMatch() {
+  sessionReady.then(session => {
+    if (!session) document.querySelector('.back-btn').style.visibility = 'hidden';
+  });
+
   try {
-    const { data, error } = await _supabase
-      .from('live_matches')
-      .select('*')
-      .eq('id', id)
-      .single();
-    
-    if (error) throw error;
-    
-    matchData = data;
-    isReplayMode = !data.is_live;
-    
+    const broadcast = await fetchBroadcast();
+    if (!broadcast) throw new Error('No match with this id');
+
+    matchData = broadcast.match;
+    events = broadcast.events;
+    isReplayMode = !matchData.is_live;
+
     renderMatchInfo();
-    await loadEvents();
-    
+    renderEvents();
+
     if (isReplayMode) {
       updateReplayBadge();
     } else {
       updateLiveBadge();
-      subscribeToMatch();
-      subscribeToEvents();
+      scheduleRefresh();
     }
-    
+
   } catch (error) {
     console.error('Error loading match:', error);
-    document.getElementById('watchMode').innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon">❌</div>
-        <div class="empty-title">Match Not Found</div>
-        <div class="empty-text">This match may have been deleted or does not exist.</div>
-        <button onclick="window.location.href='watch.html'" class="back-btn" style="margin-top: 20px;">
-          ← Back to Matches
-        </button>
-      </div>
-    `;
+    showMatchNotFound();
   }
 }
+
+async function showMatchNotFound() {
+  const session = await sessionReady;
+  document.getElementById('statusBadge').style.display = 'none';
+  document.getElementById('watchMode').innerHTML = `
+    <div class="empty-state">
+      <div class="empty-icon">❌</div>
+      <div class="empty-title">Match Not Found</div>
+      <div class="empty-text">This match may have been deleted or does not exist.</div>
+      ${session ? `<button onclick="window.location.href='watch.html'" class="back-btn" style="margin-top: 20px;">
+        ← Back to Matches
+      </button>` : ''}
+    </div>
+  `;
+}
+
+// LIVE UPDATES
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refreshMatch, REFRESH_MS);
+}
+
+async function refreshMatch() {
+  clearTimeout(refreshTimer);
+  // A hidden tab waits; it catches up as soon as it is shown again
+  if (isReplayMode || document.hidden) return;
+
+  let broadcast;
+  try {
+    broadcast = await fetchBroadcast();
+  } catch (error) {
+    // Bad signal: keep what is on screen and try again
+    console.error('Error refreshing match:', error);
+    scheduleRefresh();
+    return;
+  }
+  if (isReplayMode) return; // another refresh already saw the match end
+
+  if (!broadcast) {
+    isReplayMode = true;
+    showMatchNotFound();
+    return;
+  }
+
+  const scored = broadcast.match.score_home !== matchData.score_home ||
+                 broadcast.match.score_away !== matchData.score_away;
+  const eventsChanged = JSON.stringify(broadcast.events) !== JSON.stringify(events);
+
+  matchData = broadcast.match;
+  events = broadcast.events;
+  isReplayMode = !matchData.is_live;
+
+  renderMatchInfo();
+  if (eventsChanged) renderEvents();
+  if (scored) animateScore();
+
+  if (isReplayMode) {
+    showMatchEnded();
+  } else {
+    scheduleRefresh();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && matchData && !isReplayMode) refreshMatch();
+});
 
 function renderMatchInfo() {
   if (!matchData) return;
@@ -543,25 +632,6 @@ function updateHalfLabel() {
   label.textContent = inTimeout
     ? `⏸️ Time-out${lastTimeoutEvent.detail ? ' — ' + lastTimeoutEvent.detail : ''}`
     : (matchData.current_half === 'second' ? '2nd Half' : '1st Half');
-}
-
-async function loadEvents() {
-  try {
-    const { data, error } = await _supabase
-      .from('live_events')
-      .select('*')
-      .eq('live_match_id', matchId)
-      .order('created_at', { ascending: false })
-      .limit(100);
-    
-    if (error) throw error;
-    
-    events = data || [];
-    renderEvents();
-    
-  } catch (error) {
-    console.error('Error loading events:', error);
-  }
 }
 
 // Events about the match itself rather than a player
@@ -661,85 +731,6 @@ function updateReplayBadge() {
   badge.style.display = 'flex';
 }
 
-// REAL-TIME SUBSCRIPTIONS (for live matches only)
-function subscribeToMatch() {
-  matchSubscription = _supabase
-    .channel(`match-${matchId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'live_matches',
-        filter: `id=eq.${matchId}`
-      },
-      (payload) => {
-        matchData = payload.new;
-        if (!payload.new.is_live) isReplayMode = true;
-        renderMatchInfo();
-        
-        if (!payload.new.is_live) {
-          showMatchEnded();
-        }
-      }
-    )
-    .subscribe();
-}
-
-function subscribeToEvents() {
-  eventsSubscription = _supabase
-    .channel(`events-${matchId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'live_events',
-        filter: `live_match_id=eq.${matchId}`
-      },
-      (payload) => {
-        console.log('📥 Received event:', payload.new);
-        
-        // Check if event already exists (prevent duplicates)
-        const isDuplicate = events.some(e => {
-          const matches = e.id === payload.new.id;
-          if (matches) {
-            console.log('⏭️ Skipping duplicate event ID:', e.id);
-          }
-          return matches;
-        });
-        
-        if (!isDuplicate) {
-          console.log('✅ Adding new event');
-          events.unshift(payload.new);
-          renderEvents();
-          
-          if (payload.new.event_type === 'goal' || payload.new.event_type === 'goal_against') {
-            animateScore();
-          }
-        }
-      }
-    )
-    // The coach deleted or undid an event. Delete messages only carry the
-    // row's id and can't be filtered by match, so match the id locally.
-    .on(
-      'postgres_changes',
-      {
-        event: 'DELETE',
-        schema: 'public',
-        table: 'live_events'
-      },
-      (payload) => {
-        const deletedId = payload.old && payload.old.id;
-        if (deletedId == null) return;
-        const before = events.length;
-        events = events.filter(e => e.id !== deletedId);
-        if (events.length !== before) renderEvents();
-      }
-    )
-    .subscribe();
-}
-
 function animateScore() {
   document.getElementById('homeScore').classList.add('bump');
   document.getElementById('awayScore').classList.add('bump');
@@ -781,7 +772,7 @@ function showMatchEnded() {
       <div style="font-family: 'Bebas Neue', cursive; font-size: 56px; color: var(--accent); margin-bottom: 40px; letter-spacing: 3px;">
         ${escapeHtml(matchData.score_home)} - ${escapeHtml(matchData.score_away)}
       </div>
-      <button onclick="window.location.href='watch.html'" style="
+      <button id="endedButton" style="
         background: var(--accent);
         color: #000;
         border: none;
@@ -793,13 +784,21 @@ function showMatchEnded() {
         text-transform: uppercase;
         letter-spacing: 1px;
       ">
-        ← Back to Matches
+        View Match Events
       </button>
     </div>
   `;
   
   document.body.appendChild(overlay);
   updateReplayBadge();
+
+  const button = document.getElementById('endedButton');
+  button.onclick = () => overlay.remove();
+  sessionReady.then(session => {
+    if (!session) return;
+    button.textContent = '← Back to Matches';
+    button.onclick = () => { window.location.href = 'watch.html'; };
+  });
 }
 </script>
 <!-- "New version available" banner -->
