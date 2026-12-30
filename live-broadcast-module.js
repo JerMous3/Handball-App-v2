@@ -93,7 +93,9 @@ async function startLiveMatch() {
     showLiveStatus(true);
     
     // Create shareable link
-    const viewerUrl = `${window.location.origin}/watch.html?match=${currentLiveMatchId}`;
+    // The key in the link is what lets followers see player names
+    const viewerUrl = `${window.location.origin}/watch.html?match=${currentLiveMatchId}` +
+      (data.share_key ? `&key=${data.share_key}` : '');
     showLiveMatchLink(viewerUrl);
 
     // Start syncing timer every 5 seconds
