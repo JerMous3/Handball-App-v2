@@ -14,9 +14,9 @@
 --      the inbox instead of waiting to be discovered. The request row is still
 --      recorded, so the admin panel remains the full list of who signed up.
 --   2. To the subscriber — an automatic welcome with the current invite code
---      (v_invite_code, set in the trigger function below) and step-by-step
+--      (read from the Vault secret `signup_invite_code`) and step-by-step
 --      sign-up instructions. This replaces manually emailing each person the
---      code. To change which code goes out, edit v_invite_code and re-run.
+--      code. To change which code goes out, run rotate-signup-code.sql.
 --
 -- Both emails are fire-and-forget (pg_net queues them and returns immediately)
 -- and every failure path is swallowed with a warning: a notification problem
@@ -39,7 +39,7 @@
 -- NOTE: the invite code is sent to everyone who submits the form, so keep an
 -- eye on its usage cap in the admin panel — once a shared code hits its
 -- max_uses, sign-up will start failing for new people until you raise the
--- limit or swap in a fresh code here.
+-- limit or run rotate-signup-code.sql.
 --
 -- ONE-TIME SETUP (do this before running the rest of the file)
 -- ----------------------------------------------------------------------------
@@ -105,12 +105,8 @@ declare
   v_api_key     text;
   v_from        text := 'Handball-Tracker <info@handball-tracker.com>';
   v_to          text := 'info@handball-tracker.com';
-  -- The invite code auto-emailed to every new subscriber so they can create an
-  -- account without waiting for manual approval. To hand out a different code
-  -- later, change this one line and re-run this file. It must match an active
-  -- row in public.invite_codes (and stay in UPPERCASE — the signup form
-  -- upper-cases whatever the user types before checking it).
-  v_invite_code text := 'TEST-GROEP-2026';
+  -- Read from the Vault below, so the code is never written in this file.
+  v_invite_code text;
   v_subject     text;
   v_html        text;
   v_name        text;
@@ -194,7 +190,19 @@ begin
   -- ---- 2) welcome email to the subscriber, with their invite code ----------
   -- Only if we actually have an address to send to. This is what used to be a
   -- manual "here's the code" email; it now goes out automatically on submit.
-  if new.email is not null and btrim(new.email) <> '' then
+  select decrypted_secret
+    into v_invite_code
+    from vault.decrypted_secrets
+   where name = 'signup_invite_code'
+   limit 1;
+
+  if v_invite_code is null then
+    raise warning
+      'notify_admin_of_access_request: no Vault secret named signup_invite_code; run rotate-signup-code.sql';
+  end if;
+
+  if v_invite_code is not null
+     and new.email is not null and btrim(new.email) <> '' then
     v_name := public.access_request_html_escape(coalesce(nullif(btrim(new.name), ''), 'there'));
 
     -- Branded HTML email. Kept to inline styles + one table (the button) so it
