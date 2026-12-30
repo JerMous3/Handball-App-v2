@@ -1588,6 +1588,33 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+
+  /* PHONE TOPBAR
+     Has to fit 320px wide, or the whole page scrolls sideways (the topbar is
+     also laid out behind the sign-in and setup screens). #appTopbar is needed
+     to win over the !important rules in polish-theme.css. */
+  @media (max-width: 500px) {
+    #appTopbar { padding: 8px !important; gap: 6px !important; }
+    #appTopbar .topbar-center,
+    #appTopbar .topbar-right { gap: 4px !important; }
+    #appTopbar .timer-block,
+    #appTopbar .scoreboard { padding: 4px 8px !important; }
+    #appTopbar .scoreboard-row { gap: 6px; }
+    #appTopbar .btn-sm { padding: 0 10px !important; white-space: nowrap; }
+
+    /* Go Live becomes an icon (the More tab has the labelled button) */
+    #appTopbar #liveBroadcastBtn { font-size: 0 !important; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    /* polish-theme.css uses .btn-sm::before for a hover ripple; reset it */
+    #liveBroadcastBtn::before { content: '🔴'; font-size: 14px; position: static; transform: none; width: auto; height: auto; background: none; }
+    #liveBroadcastBtn.danger::before { content: '⏹'; }
+  }
+
+  /* Smallest phones: Start/Pause becomes an icon too */
+  @media (max-width: 374px) {
+    #appTopbar #startStopBtn { font-size: 0 !important; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    #startStopBtn::before { content: '▶'; font-size: 14px; position: static; transform: none; width: auto; height: auto; background: none; }
+    #startStopBtn.active::before { content: '⏸'; }
+  }
 </style>
 <body>
 
