@@ -1721,7 +1721,7 @@
   ">
     <h2 style="margin:0 0 8px 0;font-size:24px;color:var(--text)">Request Personal Access</h2>
     <p style="margin:0 0 10px 0;font-size:14px;color:var(--muted)">
-      Fill out this form and we'll send you a personal access code within 24 hours.
+      Fill out this form and we'll email you an access code right away.
     </p>
     <!-- Art. 13 AVG: the notice belongs where the data is collected, not only in a footer -->
     <p style="margin:0 0 24px 0;font-size:13px;color:var(--muted)">
@@ -2598,7 +2598,7 @@ async function submitAccessRequest() {
     if (error) throw error;
     
     closePersonalAccessForm();
-    showAuthSuccess('✓ Request submitted! We\'ll send you an access code within 24 hours.');
+    showAuthSuccess('✓ Request submitted! Check your email for your access code, and your spam folder.');
     
   } catch (error) {
     console.error('Error submitting access request:', error);
